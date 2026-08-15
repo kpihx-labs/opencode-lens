@@ -31,14 +31,14 @@ Open `http://127.0.0.1:3000` instead of the direct OpenCode Web URL.
 Use `OPENCODE_WEB_PLUGINS` for quick local installs:
 
 ```bash
-OPENCODE_WEB_PLUGINS="../opencode-web-voice-plugin/lens.plugin.json" pnpm proxy
+OPENCODE_WEB_PLUGINS="../opencode-web-voice/lens.plugin.json" pnpm proxy
 ```
 
 Or create `lens.config.json`:
 
 ```json
 {
-  "plugins": ["../opencode-web-voice-plugin/lens.plugin.json"]
+  "plugins": ["../opencode-web-voice/lens.plugin.json"]
 }
 ```
 
@@ -52,7 +52,7 @@ Plugins are enabled by default. To register a plugin but start with it disabled,
     {
       "name": "Voice",
       "description": "Adds a microphone button to the prompt composer.",
-      "path": "../opencode-web-voice-plugin/lens.plugin.json",
+      "path": "../opencode-web-voice/lens.plugin.json",
       "enabled": false
     }
   ]
