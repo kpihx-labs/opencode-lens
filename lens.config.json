@@ -1,5 +1,5 @@
 {
   "plugins": [
-    "../opencode-web-voice-plugin/lens.plugin.json"
+    "../opencode-web-voice/lens.plugin.json"
   ]
 }
