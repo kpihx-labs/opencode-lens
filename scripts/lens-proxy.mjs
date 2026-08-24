@@ -85,7 +85,7 @@ const server = createServer(async (clientReq, clientRes) => {
         chunks.push(chunk);
       });
       proxyRes.on("end", () => {
-        const body = inject(Buffer.concat(chunks).toString("utf8"), getEnabledInjections());
+        let body = inject(Buffer.concat(chunks).toString("utf8"), getEnabledInjections());
 
         // Dynamically rename the tab to distinctly identify the Lens injected version
         body = body.replace(/<title>[^<]*<\/title>/i, "<title>K-Opencode</title>");
