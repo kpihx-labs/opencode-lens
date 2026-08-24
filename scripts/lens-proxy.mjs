@@ -41,7 +41,26 @@ const server = createServer(async (clientReq, clientRes) => {
 
   const headers = { ...clientReq.headers };
   delete headers["accept-encoding"];
-  delete headers.host;
+
+  // HOST HEADER FIX (found + fixed 2026-08-17, same bug class as the
+  // opencode-web terminal-url-shim fix, reproduced independently in this
+  // vendored third-party proxy on a SEPARATE hop): this used to
+  // unconditionally `delete headers.host`, which made Node's http.request()
+  // auto-set Host to the real backend's own address (targetHost:targetPort,
+  // e.g. "127.0.0.1:40977") instead of the original client-facing hostname.
+  // opencode's backend does an Origin/Host same-origin check on
+  // POST /pty/{id}/connect-token (`iI(origin, host, corsConfig)` in the
+  // compiled opencode binary) — with Origin left as the real Tailscale
+  // hostname the browser sent but Host rewritten to the internal backend
+  // address, the two never match and the backend returns
+  // 403 PtyForbiddenError("Invalid PTY connect token request"). Reproduced
+  // exactly via curl (Origin=tailscale lens hostname + Host deleted → 403).
+  // Fix: do NOT delete Host — let the original client-facing Host header
+  // (already present in clientReq.headers, spread into `headers` above)
+  // pass through unchanged, so Origin and Host naturally match for real
+  // browser requests. This does not break routing: `proxyRequest(...)`
+  // below already connects to the correct internal address via the
+  // explicit `hostname`/`port` options, not via this header.
 
   const proxyReq = proxyRequest(
     {
