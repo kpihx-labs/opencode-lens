@@ -1,6 +1,7 @@
 {
   "plugins": [
     "../opencode-web-voice/lens.plugin.json",
-    "../opencode-web-model-line/lens.plugin.json"
+    "../opencode-web-model-line/lens.plugin.json",
+    "../opencode-web-stream/lens.plugin.json"
   ]
 }

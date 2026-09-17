@@ -12,6 +12,11 @@ const target = process.env.OPENCODE_TARGET || "http://127.0.0.1:5050";
 const port = parseInt(process.env.PORT || "3000", 10);
 const configPath = process.env.LENS_CONFIG || "lens.config.json";
 const statePath = process.env.LENS_STATE || ".lens-state.json";
+// opencode-web-stream daemon: HTTP under /__stream__/ and WebSocket at /ws/stream
+// are bridged to it. One place to change if it ever moves off 8765.
+const streamTarget = new URL(process.env.OPENCODE_WEB_STREAM_TARGET || "http://127.0.0.1:8765");
+const streamHost = streamTarget.hostname;
+const streamPort = parseInt(streamTarget.port || "80", 10);
 const pluginSpecs = readPluginSpecs();
 const plugins = pluginSpecs.map(normalizePluginSpec).map(loadPlugin);
 const state = readState();
@@ -36,6 +41,36 @@ const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 const server = createServer(async (clientReq, clientRes) => {
   if (clientReq.url?.startsWith("/__lens/")) {
     await handleLensRequest(clientReq, clientRes);
+    return;
+  }
+
+  // Reverse-proxy /__stream__/ HTTP routes directly to the opencode-web-stream daemon
+  // Transparent bridge regardless of public URL (localhost, LAN, Tailscale, Reverse Proxy)
+  if (clientReq.url?.startsWith("/__stream__/")) {
+    const streamTargetUrl = clientReq.url.replace(/^\/__stream__/, "") || "/";
+    const streamReq = httpRequest(
+      {
+        hostname: streamHost,
+        port: streamPort,
+        path: streamTargetUrl,
+        method: clientReq.method,
+        headers: {
+          ...clientReq.headers,
+          host: `${streamHost}:${streamPort}`,
+        },
+      },
+      (streamRes) => {
+        clientRes.writeHead(streamRes.statusCode ?? 200, streamRes.headers);
+        streamRes.pipe(clientRes);
+      }
+    );
+    streamReq.on("error", (err) => {
+      if (!clientRes.headersSent) {
+        clientRes.writeHead(502, { "Content-Type": "application/json" });
+        clientRes.end(JSON.stringify({ error: "Stream daemon unavailable", detail: String(err) }));
+      }
+    });
+    clientReq.pipe(streamReq);
     return;
   }
 
@@ -114,15 +149,22 @@ const server = createServer(async (clientReq, clientRes) => {
 });
 
 server.on("upgrade", (clientReq, clientSocket, clientHead) => {
-  const connectToTarget = targetUrl.protocol === "https:" ? connectTls : connect;
+  // Check if WebSocket upgrade targets the stream daemon (/ws/stream or /__stream__/ws/stream)
+  const isStreamWs = clientReq.url?.startsWith("/__stream__/") || clientReq.url?.startsWith("/ws/stream");
+  const actualTargetHost = isStreamWs ? streamHost : targetHost;
+  const actualTargetPort = isStreamWs ? streamPort : targetPort;
+  const actualTargetUrlPath = isStreamWs ? clientReq.url.replace(/^\/__stream__/, "") : clientReq.url;
+
+  const connectToTarget = (!isStreamWs && targetUrl.protocol === "https:") ? connectTls : connect;
   const proxySocket = connectToTarget(
-    targetUrl.protocol === "https:"
-      ? { host: targetHost, port: targetPort, servername: targetHost }
-      : { host: targetHost, port: targetPort },
+    (!isStreamWs && targetUrl.protocol === "https:")
+      ? { host: actualTargetHost, port: actualTargetPort, servername: actualTargetHost }
+      : { host: actualTargetHost, port: actualTargetPort },
     () => {
+      const hostHeader = isStreamWs ? `${streamHost}:${streamPort}` : targetUrl.host;
       const lines = [
-        `${clientReq.method} ${clientReq.url} HTTP/${clientReq.httpVersion}`,
-        `Host: ${targetUrl.host}`,
+        `${clientReq.method} ${actualTargetUrlPath} HTTP/${clientReq.httpVersion}`,
+        `Host: ${hostHeader}`,
         "Connection: Upgrade",
         ...Object.entries(clientReq.headers)
           .filter(([key]) => !["host", "connection", "upgrade"].includes(key.toLowerCase()))
