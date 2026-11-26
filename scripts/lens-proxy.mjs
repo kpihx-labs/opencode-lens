@@ -39,6 +39,32 @@ const INJECT_BODY = "</body>";
 const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 
 const server = createServer(async (clientReq, clientRes) => {
+  const reqPath = (clientReq.url || "/").split("?")[0];
+  if (reqPath === "/sw.js") {
+    // Neutralize OpenCode's precaching PWA Service Worker so browsers never serve
+    // a stale cached index.html that bypasses Lens script injection.
+    const killSw = [
+      "self.addEventListener('install', () => self.skipWaiting());",
+      "self.addEventListener('activate', (event) => {",
+      "  event.waitUntil((async () => {",
+      "    const keys = await self.caches.keys();",
+      "    await Promise.all(keys.map((k) => self.caches.delete(k)));",
+      "    await self.registration.unregister();",
+      "    const clients = await self.clients.matchAll({ type: 'window' });",
+      "    for (const c of clients) c.navigate(c.url);",
+      "  })());",
+      "});",
+      "",
+    ].join("\n");
+    clientRes.writeHead(200, {
+      "content-type": "application/javascript; charset=utf-8",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "content-length": String(Buffer.byteLength(killSw, "utf8")),
+    });
+    clientRes.end(killSw);
+    return;
+  }
+
   if (clientReq.url?.startsWith("/__lens/")) {
     await handleLensRequest(clientReq, clientRes);
     return;
@@ -130,6 +156,7 @@ const server = createServer(async (clientReq, clientRes) => {
         delete responseHeaders["transfer-encoding"];
         delete responseHeaders["content-security-policy"];
         delete responseHeaders["content-security-policy-report-only"];
+        responseHeaders["cache-control"] = "no-store, no-cache, must-revalidate";
         responseHeaders["content-length"] = String(Buffer.byteLength(body, "utf8"));
 
         clientRes.writeHead(proxyRes.statusCode ?? 200, responseHeaders);
@@ -448,6 +475,22 @@ const LENS_SETTINGS_CLIENT = `(${function lensSettingsClient() {
 
   lensWindow[STATE_KEY]?.cleanup?.();
 
+  // Proactively drop any pre-Lens PWA Service Worker & cache so desktop/mobile
+  // browsers always load the Lens-injected HTML on refresh.
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then(async (regs) => {
+        if (!regs.length) return;
+        await Promise.all(regs.map((r) => r.unregister()));
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+      })
+      .catch(() => {});
+  }
+
   const observer = new MutationObserver(attachLensSettings);
   observer.observe(document.documentElement, { childList: true, subtree: true });
   attachLensSettings();
@@ -644,6 +687,15 @@ const LENS_SETTINGS_CLIENT = `(${function lensSettingsClient() {
   }
 
   function findSettingsModal() {
+    const v2 = document.querySelector('[data-slot="tabs-v2"].settings, .settings');
+    if (
+      v2 &&
+      v2.querySelector(".settings-nav-groups") &&
+      v2.querySelector(".settings-content")
+    ) {
+      return v2;
+    }
+
     const candidates = Array.from(
       document.querySelectorAll('dialog,[role="dialog"],[data-state="open"],.modal'),
     );
@@ -654,6 +706,9 @@ const LENS_SETTINGS_CLIENT = `(${function lensSettingsClient() {
   }
 
   function findSettingsSidebar(modal) {
+    const v2Nav = modal.querySelector(".settings-nav-groups");
+    if (v2Nav) return v2Nav;
+
     const buttons = ["General", "Shortcuts", "Servers", "Providers", "Models"].map((label) =>
       findButtonByText(modal, label),
     );
@@ -672,6 +727,9 @@ const LENS_SETTINGS_CLIENT = `(${function lensSettingsClient() {
 
   function findSettingsContent(modal, sidebar) {
     if (!sidebar) return;
+
+    const v2Content = modal.querySelector(".settings-content");
+    if (v2Content && !sidebar.contains(v2Content)) return v2Content;
 
     const sidebarRect = sidebar?.getBoundingClientRect();
     const candidates = Array.from(modal.querySelectorAll("div,main,section")).filter(
@@ -697,18 +755,20 @@ const LENS_SETTINGS_CLIENT = `(${function lensSettingsClient() {
   }
 
   function createLensCategory(sidebar, content) {
+    const isV2 = sidebar.classList.contains("settings-nav-groups");
     const category = cloneCategoryContainer(sidebar);
     category.dataset.lensSettings = "category";
 
-    const label = cloneCategoryLabel(sidebar);
-    label.dataset.lensSettings = "category-label";
-    label.textContent = "Lens";
-
     const button = cloneNavButton(sidebar);
     button.type = "button";
+    button.removeAttribute("id");
+    button.removeAttribute("data-selected");
+    button.removeAttribute("data-key");
+    button.setAttribute("aria-selected", "false");
     button.dataset.lensSettings = "nav";
+    button.dataset.value = "lens-plugins";
     setPuzzleIcon(button);
-    replaceButtonLabel(button, "Plugins");
+    replaceButtonLabel(button, isV2 ? "Lens Plugins" : "Plugins");
     button.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -723,11 +783,28 @@ const LENS_SETTINGS_CLIENT = `(${function lensSettingsClient() {
       showLensPanel(currentSidebar, currentContent, button);
     });
 
+    if (isV2) {
+      const wrapper = document.createElement("div");
+      wrapper.setAttribute("data-slot", "tabs-v2-trigger-wrapper");
+      wrapper.setAttribute("data-value", "lens-plugins");
+      wrapper.appendChild(button);
+      category.append(wrapper);
+      return category;
+    }
+
+    const label = cloneCategoryLabel(sidebar);
+    label.dataset.lensSettings = "category-label";
+    label.textContent = "Lens";
     category.append(label, button);
     return category;
   }
 
   function insertLensCategory(sidebar, category) {
+    if (sidebar.classList.contains("settings-nav-groups")) {
+      sidebar.appendChild(category);
+      return;
+    }
+
     const footer = Array.from(sidebar.children).find((candidate) =>
       /OpenCode Desktop/i.test(candidate.textContent || ""),
     );
@@ -736,6 +813,11 @@ const LENS_SETTINGS_CLIENT = `(${function lensSettingsClient() {
   }
 
   function cloneCategoryContainer(sidebar) {
+    if (sidebar.classList.contains("settings-nav-groups")) {
+      const group = sidebar.querySelector(".settings-nav-group");
+      if (group) return group.cloneNode(false);
+    }
+
     const serverLabel = Array.from(sidebar.querySelectorAll("div,span,p,h2,h3,h4")).find(
       (candidate) => /^(Server|Desktop)$/i.test((candidate.textContent || "").trim()),
     );
@@ -755,11 +837,14 @@ const LENS_SETTINGS_CLIENT = `(${function lensSettingsClient() {
     const match =
       buttons.find(
         (candidate) =>
-          /General|Shortcuts|Servers|Providers|Models/i.test(candidate.textContent || "") &&
-          !isSelectedButton(candidate),
+          /Preferences|About|General|Shortcuts|Servers|Providers|Models/i.test(
+            candidate.textContent || "",
+          ) && !isSelectedButton(candidate),
       ) ||
       buttons.find((candidate) =>
-        /General|Shortcuts|Servers|Providers|Models/i.test(candidate.textContent || ""),
+        /Preferences|About|General|Shortcuts|Servers|Providers|Models/i.test(
+          candidate.textContent || "",
+        ),
       );
     const button = match ? match.cloneNode(true) : document.createElement("button");
     if (button instanceof HTMLElement) {
